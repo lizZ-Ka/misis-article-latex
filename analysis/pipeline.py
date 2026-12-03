@@ -238,27 +238,48 @@ def ml_eval(d: pd.DataFrame, subset: str = "all", n_perm: int = 100, seed: int =
 
 
 # --------------------------------------------------------- 6. анализ мощности
-def power_analysis(params, deltas, ns, sd_delta, n_sim=400, seed=0, alpha=0.05):
-    """Быстрая симуляция на уровне медиан попаданий (без стандартных проб)."""
-    rng = np.random.default_rng(seed)
+def _signflip_pvalues(D: np.ndarray, n_perm: int = 4000, seed: int = 0) -> np.ndarray:
+    """p-значения теста со сменой знака для каждой строки D (симуляции × участники).
+    Тот же тест, что и в основном анализе: точный при n ≤ 16, иначе Монте-Карло."""
+    n = D.shape[1]
+    if n <= 16:
+        signs = np.array(list(itertools.product([-1, 1], repeat=n)), dtype=float)
+    else:
+        signs = np.random.default_rng(seed).choice([-1.0, 1.0], size=(n_perm, n))
+    obs = np.abs(D.mean(axis=1))                       # (S,)
+    null = np.abs(D @ signs.T) / n                     # (S, n_signs)
+    return (null >= obs[:, None] - 1e-12).mean(axis=1)
+
+
+def simulate_diffs(params, delta, n, sd_delta, n_sim, rng):
+    """Симуляция на уровне медиан попаданий (стандартные пробы на RT не влияют)."""
     n_t = PROTOCOL["target_per_ear"]
+    D = np.empty((n_sim, n))
+    for s_ in range(n_sim):
+        for i in range(n):
+            shift = rng.normal(0, params["sd_between"])
+            my_delta = rng.normal(delta, sd_delta)
+            hp = np.clip(params["hit_rate"] + rng.normal(0, 0.02), 0.5, 0.999)
+            nl, nr = rng.binomial(n_t, hp), rng.binomial(n_t, hp)
+            rl = stats.exponnorm.rvs(params["exg_K"], loc=params["exg_loc"], scale=params["exg_scale"],
+                                     size=nl, random_state=rng) + shift
+            rr = stats.exponnorm.rvs(params["exg_K"], loc=params["exg_loc"], scale=params["exg_scale"],
+                                     size=nr, random_state=rng) + shift + my_delta
+            D[s_, i] = np.median(rr) - np.median(rl)
+    return D
+
+
+def power_analysis(params, deltas, ns, sd_delta, n_sim=400, seed=0, alpha=0.05):
+    """Мощность основного теста (смена знака) и, для сравнения, критерия Уилкоксона
+    на одних и тех же симулированных выборках."""
+    rng = np.random.default_rng(seed)
     rows = []
     for delta in deltas:
         for n in ns:
-            hits_sig = 0
-            for _ in range(n_sim):
-                diffs = np.empty(n)
-                for i in range(n):
-                    shift = rng.normal(0, params["sd_between"])
-                    my_delta = rng.normal(delta, sd_delta)
-                    hp = np.clip(params["hit_rate"] + rng.normal(0, 0.02), 0.5, 0.999)
-                    nl, nr = rng.binomial(n_t, hp), rng.binomial(n_t, hp)
-                    rl = stats.exponnorm.rvs(params["exg_K"], loc=params["exg_loc"], scale=params["exg_scale"],
-                                             size=nl, random_state=rng) + shift
-                    rr = stats.exponnorm.rvs(params["exg_K"], loc=params["exg_loc"], scale=params["exg_scale"],
-                                             size=nr, random_state=rng) + shift + my_delta
-                    diffs[i] = np.median(rr) - np.median(rl)
-                p = stats.wilcoxon(diffs).pvalue
-                hits_sig += p < alpha
-            rows.append(dict(delta_ms=delta, n=n, power=hits_sig / n_sim))
+            D = simulate_diffs(params, delta, n, sd_delta, n_sim, rng)
+            p_sf = _signflip_pvalues(D, seed=seed + n)
+            p_w = np.array([stats.wilcoxon(d).pvalue for d in D])
+            rows.append(dict(delta_ms=delta, n=n, sd_delta=sd_delta,
+                             power=float((p_sf < alpha).mean()),
+                             power_wilcoxon=float((p_w < alpha).mean())))
     return pd.DataFrame(rows)
