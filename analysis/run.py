@@ -63,10 +63,15 @@ for name, delta in [("H0", 0.0), ("H1", DELTA_H1)]:
     syn.to_csv(os.path.join(OUT, f"synthetic_{name}.csv"), index=False)
 
 # ---------------- мощность
-pw = P.power_analysis(params, deltas=[0, 5, 10, 20, 40], ns=[10, 12, 20, 30, 50, 100],
-                      sd_delta=SD_DELTA, n_sim=400, seed=SEED)
+NS = [10, 12, 20, 30, 40, 50, 100]
+pw = P.power_analysis(params, deltas=[0, 5, 10, 20, 40], ns=NS, sd_delta=SD_DELTA, n_sim=400, seed=SEED)
 pw.to_csv(os.path.join(OUT, "power.csv"), index=False)
 res["power"] = pw.to_dict(orient="records")
+# чувствительность к принятому разбросу асимметрии между людьми
+sens = pd.concat([P.power_analysis(params, deltas=[5, 10], ns=NS, sd_delta=sd, n_sim=400, seed=SEED + int(sd))
+                  for sd in (5.0, 20.0)] + [pw[pw.delta_ms.isin([5, 10])]], ignore_index=True)
+sens.to_csv(os.path.join(OUT, "power_sensitivity.csv"), index=False)
+res["power_sensitivity"] = sens.to_dict(orient="records")
 
 with open(os.path.join(OUT, "results.json"), "w", encoding="utf-8") as f:
     json.dump(res, f, ensure_ascii=False, indent=2, default=float)
@@ -128,9 +133,11 @@ ax.legend([handles[d] for d in order], [handles[d].get_label() for d in order], 
           fontsize=7.5, frameon=False)
 ax.axhline(0.8, color=MUTED, linewidth=0.8, linestyle=":")
 ax.text(6, 0.82, "мощность 0,8", fontsize=7, color=MUTED)
-ax.set_xlabel("Число участников"); ax.set_ylabel("Мощность (доля p < 0,05)")
+ax.set_xlabel("Число участников"); ax.set_ylabel("Мощность теста со сменой знака")
 ax.set_ylim(0, 1.02); ax.set_xlim(5, 105); style(ax)
 fig.tight_layout(); fig.savefig(os.path.join(OUT, "fig_power.png"), dpi=300); plt.close(fig)
 
-print(json.dumps({k: v for k, v in res.items() if k not in ("power", "pilot_counts")}, ensure_ascii=False, indent=1, default=float)[:6000])
+print(json.dumps({k: v for k, v in res.items() if k not in ("power", "pilot_counts", "power_sensitivity")}, ensure_ascii=False, indent=1, default=float)[:6000])
 print(pw.pivot(index="n", columns="delta_ms", values="power"))
+print(pw.pivot(index="n", columns="delta_ms", values="power_wilcoxon"))
+print(sens.pivot_table(index="n", columns=["delta_ms","sd_delta"], values="power"))
